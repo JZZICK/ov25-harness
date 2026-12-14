@@ -46,6 +46,23 @@ Recordings use visual input only. Returned fields such as `selection_route`,
 `source_frame_indices`, `source_window_s` and `tg_sampling` depend on the selected path.
 A planned frame count or resolution is a request to the server, not a measurement of its decoder.
 
+### Still-image bounding boxes
+
+For a single supplied image, try `Box the cup.` or `Box the cup and the plate.`
+Read `result.fields["grounding_matches"]` on a successful labeled request. Each entry has
+a `label` and a `bbox_2d` in left, top, right, bottom order. Multiply horizontal values
+by image width / 1000 and vertical values by image height / 1000. Reject zero-area
+boxes and draw nothing for an empty list. Check the status before using the fields.
+
+A valid nonempty detection takes one vision call. If a rule-selected labeled box
+response is empty or malformed, the plugin checks visibility on the same image.
+Only a clear positive answer permits one more localization with a serialization
+example. A negative answer produces an empty result. Uncertain verification or a
+failed retry preserves the first result. The optional `box_recovery` field records
+`absent`, `empty` or `relocalized`. These calls share the original turn deadline
+and vision concurrency limit. Points, explicit coordinate arrays and endpoint
+requests keep their own output contracts.
+
 ## Sampling and text planning
 
 Adaptive sampling chooses a target rate by duration (4 fps through 30 s, 2 fps through

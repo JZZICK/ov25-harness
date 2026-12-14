@@ -5,6 +5,7 @@ import re
 
 from . import point_enumeration, rewrite
 from .grounding_format import ArrayContract, requested_scale
+from .language import ZH
 
 # The named group is kept verbatim, including relational and identifying details.
 RULES = (
@@ -14,7 +15,8 @@ RULES = (
         r"(?:\u8bf7)?(?:\u70b9\u9009|\u70b9\u51fb|\u7528\u4e00\u4e2a\u70b9\u6807\u51fa|\u7528\u70b9\u6807\u51fa)(?P<target>.+)",
     ),
     ("box", r"(?:please\s+)?(?:draw (?:a |the )?bounding box (?:around|for)|draw a box around|box)\s+(?P<target>.+)"),
-    ("box", r"(?:\u8bf7)?(?:\u6846\u51fa|\u7528\u6846\u6807\u51fa)(?P<target>.+)"),
+    ("box", ZH["box_command"]),
+    ("box", ZH["box_object"]),
     (
         "box",
         r"(?:\u8bf7)?\u628a(?P<target>.+?)\u7684(?:\u5916\u63a5\u6846|\u8fb9\u754c\u6846|\u5305\u56f4\u6846)\u6807\u51fa\u6765?",
@@ -242,6 +244,17 @@ def point_request(question):
     return None
 
 
+def joint_box_targets(target):
+    """A conjunction can join two objects, two modifiers or two landmarks."""
+    if re.search(ZH["box_targets"], target):
+        return not re.search(ZH["landmark"], target) and not re.search(r"\u76f8\u95f4|\u4e4b\u95f4", target)
+    return bool(
+        re.search(r"\band\s+(?:the|an?|this|that)\s+", target, re.I)
+        and not DESCRIPTOR.search(target)
+        and not point_enumeration.EN_HEAD_END.search(target)
+    )
+
+
 def match(question):
     point = point_request(question)
     if point is not None:
@@ -262,11 +275,14 @@ def match(question):
                 return None
             if TEMPORAL.search(stem):
                 return None
-            if task == "box" and MULTI.search(target) and not MANY.search(target):
-                return None
             output = {"box": "labeled_one", "time": "seconds"}.get(task, "plain")
-            if task == "box" and MANY.search(target):
-                output = "labeled_many"
+            if task == "box":
+                if EXTRA_ACTION.search(target):
+                    return None
+                if MANY.search(target) or joint_box_targets(target):
+                    output = "labeled_many"
+                elif MULTI.search(target):
+                    return None
             if contract:
                 expected = "point" if re.sub(r"\s+", "", contract["layout"]).lower() == "[x,y]" else "box"
                 if expected != task or output in ("labeled_many", "normalized_many"):

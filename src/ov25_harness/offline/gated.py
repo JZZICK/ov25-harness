@@ -11,6 +11,8 @@ import httpx
 from . import format_preference, meta_rules, verification, zh_temporal
 from .core import Plan, Subtask, brief_history, complete, failure, rewrite, vision_body, visual_result
 from .endpoint_boxes import answer_endpoints, endpoint_times
+from .grounding_format import training_prompt
+from .language import ZH
 from .planning import grounded_current
 
 # Unstructured alternatives cannot safely be stripped at the planner boundary.
@@ -347,8 +349,53 @@ class GatedSubtask(Subtask):
             "vision", task=rule.task, output=rule.output, visual_question=rule.question, array_contract=rule.contract
         )
         result = await super().answer(client, request, prepared_plan=plan)
+        if (
+            rule.task == "box"
+            and rule.output in ("labeled_one", "labeled_many")
+            and request.recording is None
+            and len(request.frames) == 1
+            and 0 <= request.frames[0]["pts"] <= request.asked_at
+            and result.status in ("ok", "invalid_visual_format", "insufficient_evidence")
+            and not result.fields.get("grounding_matches")
+        ):
+            result = await self.recover_still_box(client, request, plan, result)
         result.fields.update(task_source="rule", meta_task=rule.task, output_contract=rule.output)
         result.fields.setdefault("question_rewrite", "direct")
+        return result
+
+    async def recover_still_box(self, client, request, plan, original):
+        """Never force a localization just because the first answer was empty or malformed."""
+        question = request.question
+        many = plan.output == "labeled_many"
+        cue = (
+            ZH["box_presence"]
+            if re.search(r"[\u3400-\u9fff]", question)
+            else "Is a requested target visible in this image? Answer only yes or no."
+        )
+
+        async def infer(instruction):
+            body = vision_body(
+                request, plan, request.frames, self.vision_model, [], prompt=question + "\n" + instruction
+            )
+            return await complete(client, self.vision_url, body)
+
+        try:
+            verdict = (await infer(cue)).casefold().rstrip(".!\u3002\uff01")
+            if verdict == "no" or verdict in ZH["box_absent"]:
+                empty = "[]" if many else '{"bbox_2d":null}'
+                result = visual_result(request, plan, empty, request.frames)
+                result.fields["box_recovery"] = "absent"
+                return result
+            if verdict != "yes" and verdict not in ZH["box_present"]:
+                return original
+            # Examples can induce false positives. Use one only after explicit confirmation.
+            raw = await infer(training_prompt("box", many, question))
+            result = visual_result(request, plan, raw, request.frames)
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
+            return original
+        if result.status != "ok":
+            return original
+        result.fields["box_recovery"] = "relocalized" if result.fields["grounding_matches"] else "empty"
         return result
 
     async def point_count(self, client, question, history, deadline):

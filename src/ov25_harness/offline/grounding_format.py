@@ -71,8 +71,8 @@ def canonical_vectors(vectors, task):
             or not all(type(n) in (float, int) and 0 <= n <= 1000 for n in v)
         ):
             raise ValueError("invalid normalized coordinates")
-        if task == "box" and (v[0] > v[2] or v[1] > v[3]):
-            raise ValueError("reversed box corners")
+        if task == "box" and (v[0] >= v[2] or v[1] >= v[3]):
+            raise ValueError("box must have positive area")
     fractional = any(any(0 < n < 1 for n in v) and max(v) <= 1 for v in vectors)
     if fractional and any(max(v) > 1 for v in vectors):
         raise ValueError("inconsistent coordinate scales across detections")
@@ -135,8 +135,12 @@ def read_labeled(text, task, output, *, array_only=False):
         if isinstance(label, str) and label.strip():
             entries[-1]["label"] = label
     vectors = canonical_vectors([entry[key] for entry in entries], task)
+    if not array_only:
+        vectors = [[round(n) for n in v] for v in vectors]
+        if task == "box" and any(x1 == x2 or y1 == y2 for x1, y1, x2, y2 in vectors):
+            raise ValueError("box collapsed after rounding")
     for entry, vector in zip(entries, vectors, strict=True):
-        entry[key] = vector if array_only else [round(n) for n in vector]
+        entry[key] = vector
     matches = entries
     fields = {"grounding_matches": matches}
     if not many:
